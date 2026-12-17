@@ -68,11 +68,8 @@ function faceTex(type, owner, back) {
   g.lineWidth = 22; g.strokeStyle = PCOL[owner]; g.strokeRect(11, 11, 234, 234);
   g.textAlign = 'center'; g.fillStyle = '#fff';
   if (back) {
-    star(g, 128, 98, 46, '#f4c542');
-    g.font = 'bold 44px Rubik, sans-serif'; g.fillStyle = '#2a1d12'; g.fillText(T.flipVP, 128, 114);
-    g.setLineDash([8, 6]); g.lineWidth = 4; g.strokeStyle = 'rgba(255,255,255,.7)';
-    g.strokeRect(70, 162, 46, 46); g.strokeRect(140, 162, 46, 46); g.setLineDash([]);
-    g.font = '500 20px Rubik, sans-serif'; g.fillStyle = 'rgba(255,255,255,.8)'; g.fillText('counts as ' + T.stack, 128, 232);
+    crown(g, 128, 112, 1.5);
+    g.font = '500 22px Rubik, sans-serif'; g.fillStyle = 'rgba(255,255,255,.85)'; g.fillText('crown', 128, 226);
   } else {
     icon(g, type);
     g.font = '500 26px Rubik, sans-serif'; g.fillStyle = type === 'monument' || type === 'market' ? '#2a1d12' : '#fff';
@@ -89,6 +86,14 @@ function star(g, x, y, r, col) {
     g.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
   }
   g.closePath(); g.fillStyle = col; g.fill();
+}
+function crown(g, x, y, s) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.fillStyle = '#f4c542'; g.strokeStyle = '#8a5a00'; g.lineWidth = 3;
+  g.beginPath(); g.moveTo(-36, 22); g.lineTo(-40, -18); g.lineTo(-18, 2); g.lineTo(0, -30); g.lineTo(18, 2); g.lineTo(40, -18); g.lineTo(36, 22); g.closePath();
+  g.fill(); g.stroke();
+  g.fillStyle = '#c0392b'; [-20, 0, 20].forEach(cx => { g.beginPath(); g.arc(cx, 12, 5, 0, 7); g.fill(); });
+  g.restore();
 }
 function icon(g, type) {
   g.save(); g.translate(128, 108);
@@ -110,7 +115,8 @@ function icon(g, type) {
   } else {
     g.fillStyle = '#6f6a5e'; g.fillRect(-56, 44, 112, 18);
     g.fillStyle = '#f3efe4'; g.beginPath(); g.moveTo(-22, 44); g.lineTo(-14, -60); g.lineTo(0, -78); g.lineTo(14, -60); g.lineTo(22, 44); g.fill();
-    star(g, 0, -40, 14, '#f4c542');
+    crown(g, 0, -22, 0.6);
+    g.fillStyle = '#2a1d12'; g.font = 'bold 30px Rubik, sans-serif'; g.textAlign = 'center'; g.fillText('+' + L.CONFIG.monumentCrowns, 0, 34);
   }
   g.restore();
 }
@@ -126,7 +132,7 @@ const SLOTS = [[-0.19, 0.06], [0.19, -0.06], [0, 0.24], [0, -0.24]];
 function makeTile(i) {
   const c = st.cells[i];
   const side = new THREE.MeshStandardMaterial({ color: PCOL[c.owner], roughness: 0.6 });
-  const top = new THREE.MeshStandardMaterial({ map: faceTex(c.type, c.owner, c.flipped), roughness: 0.7 });
+  const top = new THREE.MeshStandardMaterial({ map: faceTex(c.type, c.owner, c.crown), roughness: 0.7 });
   const mesh = new THREE.Mesh(tileGeo, [side, side, top, side, side, side]);
   mesh.position.y = TILE_H / 2;
   mesh.castShadow = mesh.receiveShadow = true;
@@ -154,6 +160,35 @@ function rebuild() {
     const t = makeTile(i), res = L.TYPES[c.type].produces;
     for (let k = 0; k < c.cubes; k++) makeCube(t, res, k);
   });
+  refreshLabels();
+}
+
+// crown counts floating over scoring clusters
+let labels = [];
+const labelTex = {};
+function labelFor(n) {
+  if (labelTex[n]) return labelTex[n];
+  const cv = document.createElement('canvas'); cv.width = 256; cv.height = 128;
+  const g = cv.getContext('2d');
+  g.fillStyle = 'rgba(28,22,18,.85)'; g.beginPath(); g.roundRect(8, 20, 240, 88, 44); g.fill();
+  crown(g, 80, 66, 0.9);
+  g.fillStyle = '#fff'; g.font = 'bold 54px Rubik, sans-serif'; g.textAlign = 'center'; g.fillText('\u00d7' + n, 170, 84);
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+  return (labelTex[n] = t);
+}
+function refreshLabels() {
+  labels.forEach(l => scene.remove(l)); labels = [];
+  for (const cl of L.clusters(st)) {
+    if (!cl.crowns) continue;
+    const c = new THREE.Vector3();
+    cl.cells.forEach(j => c.add(cellPos(j)));
+    c.divideScalar(cl.cells.length);
+    // put the label over the tile nearest the centre
+    const near = cl.cells.reduce((a, j) => cellPos(j).distanceTo(c) < cellPos(a).distanceTo(c) ? j : a, cl.cells[0]);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelFor(cl.crowns), depthTest: false }));
+    sp.position.copy(cellPos(near)).setY(0.95); sp.scale.set(0.9, 0.45, 1); sp.renderOrder = 10;
+    scene.add(sp); labels.push(sp);
+  }
 }
 
 // ---------- animation helpers ----------
@@ -279,10 +314,11 @@ const costText = type => {
   return parts.length ? parts.join(' · ') : 'Free';
 };
 function renderHud() {
+  const sc = L.score(st);
   $('players').innerHTML = st.players.map((p, i) =>
-    `<div class="chip${i === st.turn && !st.over ? ' on' : ''}" style="--pc:${PCOL[i]}" title="Player ${i + 1}: ${p.coins} coins, ${p.vp} points"><i>${i + 1}</i><b></b>${p.coins}<s>\u2605</s>${p.vp}</div>`).join('');
+    `<div class="chip${i === st.turn && !st.over ? ' on' : ''}" style="--pc:${PCOL[i]}" title="Player ${i + 1}: ${p.coins} coins, ${sc[i]} points if the game ended now"><i>${i + 1}</i><b></b>${p.coins}<s>\u2605</s>${sc[i]}</div>`).join('');
   $('tray').innerHTML = L.ORDER.map(t => {
-    const a = L.affordability(st, t);
+    const a = L.anywhere(st, t);
     return `<button class="card${selType === t ? ' sel' : ''}" data-t="${t}" style="--tc:${TCOL[t]}" ${a.ok && mode !== 'anim' ? '' : 'disabled'} title="${a.ok ? '' : a.reason}">
       <span class="sw"></span><strong>${L.TYPES[t].name}</strong><em>${costText(t)}</em><small>${a.ok ? L.TYPES[t].blurb : a.reason}</small></button>`;
   }).join('') + `<button class="card work" id="workBtn" ${mode === 'anim' ? 'disabled' : ''}><strong>Work</strong><small>+${L.CONFIG.workCoins} coin</small></button><button class="card work" id="rulesBtn"><strong>Rules</strong><small>and tips</small></button>`;
@@ -290,7 +326,7 @@ function renderHud() {
 }
 function say(html) { $('msg').innerHTML = html; }
 function idleMsg() {
-  say(`Round ${st.round}${st.lastRound ? ' (last)' : ''} · <strong style="color:${PCOL[st.turn]}">Player ${st.turn + 1}</strong>: pick a tile below, or Work.<br>${st.log[0] || ''}`);
+  say(`Round ${st.round}/${L.CONFIG.rounds} · <strong style="color:${PCOL[st.turn]}">Player ${st.turn + 1}</strong>: pick a tile below, or Work.<br>${st.log[0] || ''}`);
 }
 function banner(p) {
   const b = $('banner');
@@ -310,11 +346,8 @@ function paintCells() {
 function paintTiles() {
   const glow = new Set();
   if (mode === 'pay') {
-    for (const cl of L.clustersFor(st, pay.res)) {
-      if (cl.cubes < pay.amt) continue;
-      if (pay.cluster && !pay.cluster.has(cl.cells[0])) continue;
-      cl.cells.forEach(j => { if (st.cells[j].cubes > pay.picks.filter(x => x === j).length) glow.add(j); });
-    }
+    for (const j of L.touchingSupply(st, pvCell, pay.res).cells)
+      if (st.cells[j].cubes > pay.picks.filter(x => x === j).length) glow.add(j);
   }
   for (const k in tiles) {
     tiles[k].top.emissive.set(glow.has(+k) ? '#ffcf6a' : '#000');
@@ -339,18 +372,26 @@ function describe(type, pv) {
   if (T.produces) {
     bits.push(pv.founding
       ? `Starts a new ${T.produces} cluster: <strong>pay ${pv.coinCost} coin</strong>, gets <strong>${pv.cubes} ${T.produces}</strong>.`
-      : `Joins a cluster of ${pv.joined.length}: copies the lowest stack, gets <strong>${pv.cubes} ${T.produces}</strong>.`);
+      : `Joins a cluster of ${pv.joined.length}: copies the lowest stack (crowns count as 0), gets <strong>${pv.cubes} ${T.produces}</strong>.${scoreDelta(type, pv)}`);
   } else if (T.effect === 'market') {
-    const others = pv.neighbours.filter(k => st.cells[k].owner !== st.turn).length;
-    bits.push(`You get <strong>+${2 + pv.neighbours.length} coins</strong>.${others ? ` Neighbours\u2019 owners get +1 coin per tile (${others}).` : ''}`);
+    bits.push(`You get <strong>+${2 + pv.neighbours.length} coins</strong>.`);
   } else {
-    const others = pv.neighbours.filter(k => st.cells[k].owner !== st.turn).length;
-    bits.push(`You get <strong>+${T.vp} points</strong>.${others ? ` Neighbours\u2019 owners get +1 point per tile (${others}).` : ''}`);
+    bits.push(`Adds <strong>${L.CONFIG.monumentCrowns} crowns</strong> to every cluster it touches.${scoreDelta(type, pv)}`);
   }
-  for (const [res, amt] of pv.cubeCosts) bits.push(`Pay ${amt} ${res} from one ${res === 'clay' ? 'clay' : 'kiln'} cluster.`);
+  for (const [res, amt] of pv.cubeCosts) bits.push(`Pay ${amt} ${res} from the ${res === 'clay' ? 'clay pits' : 'kilns'} it touches.`);
   if ((T.cost.coins || 0) && !pv.founding) bits.push(`Pay ${T.cost.coins} coins.`);
   return bits.join(' ');
 }
+
+// score change for everyone if this tile were placed now (ignores payment flips)
+function scoreDelta(type, pv) {
+  const before = L.score(st), copy = JSON.parse(JSON.stringify(st));
+  copy.cells[pvCellTmp] = { type, owner: st.turn, cubes: pv.cubes, crown: false };
+  const after = L.score(copy);
+  const parts = after.map((v, p) => v - before[p]).map((d, p) => d ? `P${p + 1} ${d > 0 ? '+' : ''}${d}` : '').filter(Boolean);
+  return parts.length ? ` Score now: ${parts.join(', ')}.` : '';
+}
+let pvCellTmp = null;
 
 function selectType(t) {
   if (mode === 'anim') return;
@@ -363,7 +404,7 @@ function selectType(t) {
 function previewAt(i) {
   const pv = L.preview(st, selType, i);
   if (!pv.ok) { say(pv.reason); return false; }
-  pvCell = i; pvInfo = pv;
+  pvCell = i; pvInfo = pv; pvCellTmp = i;
   setGhost(i);
   $('actText').innerHTML = describe(selType, pv);
   $('actGo').hidden = false; $('actAuto').hidden = true;
@@ -379,24 +420,22 @@ function startPlace() {
   if (!pvInfo.cubeCosts.length) return commit({});
   const [res, amt] = pvInfo.cubeCosts[0];
   mode = 'pay';
-  pay = { res, amt, picks: [], cluster: null };
+  pay = { res, amt, picks: [] };
   $('actGo').hidden = true; $('actAuto').hidden = false;
   payText();
   paintTiles(); paintCells();
 }
 function payText() {
-  $('actText').innerHTML = `Pay <strong>${pay.amt} ${pay.res}</strong>: tap glowing tiles in one cluster (${pay.picks.length}/${pay.amt}). Emptying someone\u2019s tile scores for them.`;
+  $('actText').innerHTML = `Pay <strong>${pay.amt} ${pay.res}</strong>: tap glowing tiles next to your new tile (${pay.picks.length}/${pay.amt}). A drained tile flips to a crown.`;
   say(`Choose whose ${pay.res} to take.`);
 }
 function pickCube(i) {
   const c = st.cells[i];
   if (!c || c.type !== L.RES_TILE[pay.res]) return;
-  const cl = new Set(L.clusterOf(st, i));
-  if (pay.cluster && !pay.cluster.has(i)) return say('All cubes for one cost come from one cluster.');
-  if (L.cubesIn(st, [...cl]) < pay.amt) return say('That cluster doesn\u2019t hold enough.');
+  if (!L.touchingSupply(st, pvCell, pay.res).cells.includes(i)) return say('You can only take from clusters your new tile touches.');
   const used = pay.picks.filter(x => x === i).length;
   if (used >= c.cubes) return;
-  pay.cluster = cl; pay.picks.push(i);
+  pay.picks.push(i);
   const m = tiles[i].cubes[tiles[i].cubes.length - 1 - used];
   m.userData.base = m.material; m.material = pickMat; m.position.y += 0.2;
   payText(); paintTiles();
@@ -429,13 +468,13 @@ async function doWork() {
 async function play(ev) {
   for (const e of ev) {
     if (e.kind === 'take') await takeCubes(e.i, e.n);
-    else if (e.kind === 'flip') { await flipTile(e.i); float(e.i, `+${e.vp} pts`, PCOL[e.owner]); }
+    else if (e.kind === 'crown') { await flipTile(e.i); float(e.i, 'crown', '#f4c542'); }
     else if (e.kind === 'place') await dropTile(e.i);
     else if (e.kind === 'cubes') await dropCubes(e.i, e.n, e.res);
     else if (e.kind === 'coins') { float(e.i, `${e.n > 0 ? '+' : ''}${e.n} coin${Math.abs(e.n) > 1 ? 's' : ''}`, e.n > 0 ? '#f4c542' : '#ff9a8a'); await wait(0.25); }
-    else if (e.kind === 'vp') { float(e.i, `+${e.n} pts`, PCOL[e.p]); await wait(0.25); }
     else if (e.kind === 'next') { mode = 'idle'; renderHud(); paintCells(); idleMsg(); await wait(0.15); banner(e.p); }
-    else if (e.kind === 'over') { mode = 'idle'; renderHud(); showEnd(); }
+    else if (e.kind === 'over') { mode = 'idle'; refreshLabels(); renderHud(); showEnd(); }
+    if (e.kind === 'crown' || e.kind === 'place') refreshLabels();
   }
   save();
 }
@@ -483,7 +522,7 @@ $('tray').addEventListener('click', e => {
 });
 $('actGo').onclick = startPlace;
 $('actAuto').onclick = () => {
-  const picks = L.autoPay(st, pay.res, pay.amt);
+  const picks = L.autoPay(st, pvCell, pay.res, pay.amt);
   if (picks) commit({ [pay.res]: picks });
 };
 $('actCancel').onclick = () => {
@@ -503,7 +542,9 @@ $('rulesClose').onclick = () => { $('rules').hidden = true; };
 $('againBtn').onclick = () => { $('end').hidden = true; $('setup').hidden = false; mode = 'setup'; };
 function showEnd() {
   $('ranks').innerHTML = L.ranking(st).map((r, k) =>
-    `<div class="rank" style="--pc:${PCOL[r.i]}"><i></i><span>${k === 0 ? 'Winner: ' : ''}Player ${r.i + 1}</span>${r.vp} pts · ${r.coins} coins</div>`).join('');
+    `<div class="rank" style="--pc:${PCOL[r.i]}"><i></i><span>${k === 0 ? 'Winner: ' : ''}Player ${r.i + 1}</span>${r.score} pts · ${r.coins} coins</div>`).join('')
+    + '<p>Each cluster scored your tiles in it \u00d7 its crowns:</p>'
+    + L.clusters(st).filter(c => c.crowns).map(c => `<div class="rank"><span>${L.TYPES[c.type].name} cluster of ${c.cells.length}, ${c.crowns} crown${c.crowns > 1 ? 's' : ''}</span>${c.owned.map((t, p) => t ? `<b style="color:${PCOL[p]}">P${p + 1} ${t * c.crowns}</b>` : '').join(' ')}</div>`).join('');
   $('end').hidden = false;
 }
 
@@ -512,12 +553,14 @@ $('rulesList').innerHTML = [
   ['One action a turn', `place one tile, or Work for +${C.workCoins} coin. Work is always available, so you can never get stuck.`],
   ['Clusters', 'same-type tiles touching edge to edge, whoever owns them.' + (C.clusterCap ? ` At most ${C.clusterCap} tiles each.` : '')],
   ['Start a cluster', `pay ${C.foundingFee} coin. The tile gets ${T.clay.stack} cubes.`],
-  ['Join a cluster', `free. The tile copies the lowest stack in the cluster. Flipped tiles count as ${T.clay.stack}.`],
-  ['Paying cubes', 'all cubes for one cost come from one cluster, from anyone\u2019s tiles.'],
-  ['Empty tile flips', `its owner scores (clay pit ${T.clay.flipVP}, kiln ${T.kiln.flipVP}), whoever emptied it.`],
-  ['Market', `costs ${T.market.cost.clay} clay. +2 coins and +1 per neighbouring tile. Each neighbour\u2019s owner gets +1 coin.`],
-  ['Monument', `costs ${T.monument.cost.brick} brick and ${T.monument.cost.coins} coins. +${T.monument.vp} points. Each neighbour\u2019s owner gets +1 point.`],
-  ['End', `when someone reaches ${C.vpTarget} points, finish the round. Most points wins.`],
+  ['Join a cluster', 'free. The tile copies the lowest stack in the cluster, and crowns count as 0. So a crowned cluster gives no cubes, only scoring.'],
+  ['Paying cubes', 'only from clusters the new tile touches, from anyone\u2019s tiles.'],
+  ['Drained tiles', 'flip to a crown. A tile placed with 0 cubes stays face up: crowns only come from use.'],
+  ['Market', `costs ${T.market.cost.clay} clay. +2 coins and +1 per neighbouring tile.`],
+  ['Monument', `costs ${T.monument.cost.brick} brick and ${T.monument.cost.coins} coins. Adds ${C.monumentCrowns} crowns to every cluster it touches.`],
+  ['Scoring', 'at the end, every cluster scores each player: your tiles in it \u00d7 its crowns, like Kingdomino. The \u2605 in the top bar is the score if the game ended now.'],
+  ['Walls', 'any tile blocks a space. Box a cluster in and nobody else can join it.'],
+  ['End', `after ${C.rounds} rounds, or when the board is full.`],
 ].map(([a, b]) => `<li><strong>${a}:</strong> ${b}</li>`).join('');
 
 function newGame(n) {
@@ -532,6 +575,7 @@ function save() { try { window.claude?.hot?.snapshot?.(() => ({ st })); } catch 
 function start(data) {
   fit();
   requestAnimationFrame(frame);
+  if (data && data.st && data.st.cells.some(c => c && 'flipped' in c)) data = {};
   if (data && data.st) {
     st = data.st; $('setup').hidden = true;
     rebuild(); mode = 'idle'; renderHud(); paintCells(); idleMsg();

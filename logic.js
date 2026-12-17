@@ -1,47 +1,34 @@
-// Pure game rules. No DOM, no three.js — so it can be tested with plain Node.
+// Pure game rules. No DOM, no three.js, so it can be tested with plain Node.
 // Tweak the numbers in CONFIG and TYPES to playtest different balances.
 
 export const CONFIG = {
   size: 7,          // board is size x size
+  rounds: 12,       // game ends after this many rounds, or when the board is full
   startCoins: 2,    // coins each player starts with
-  foundingFee: 1,   // extra coins to START a new cluster of a producer tile (joining is free)
+  foundingFee: 1,   // coins to START a new cluster of a producer tile (joining is free)
   workCoins: 1,     // the always-available fallback action
-  vpTarget: 15,     // reaching this triggers the last round
-  clusterCap: 0,    // max tiles per cluster; 0 = no cap
+  monumentCrowns: 2,// crowns a monument adds to every cluster it touches
 };
 
-// Producer tiles carry cubes. Spent from one cluster; empty tiles flip and score for their owner.
-// Effect tiles do something once when placed.
+// Producer tiles hold cubes. A drained tile flips to its crown side.
+// Effect tiles do something when placed (market) or at scoring (monument).
 export const TYPES = {
-  clay: {
-    name: 'Clay pit', produces: 'clay', stack: 2, flipVP: 1, cost: {},
-    blurb: 'Makes 2 clay',
-  },
-  kiln: {
-    name: 'Kiln', produces: 'brick', stack: 2, flipVP: 2, cost: { clay: 3 },
-    blurb: 'Makes 2 brick',
-  },
-  market: {
-    name: 'Market', effect: 'market', cost: { clay: 2 },
-    blurb: '+2 coins, +1 per neighbour. Their owners +1 coin',
-  },
-  monument: {
-    name: 'Monument', effect: 'monument', vp: 5, cost: { brick: 3, coins: 2 },
-    blurb: '+5 points. Neighbours\u2019 owners +1 point',
-  },
+  clay: { name: 'Clay pit', produces: 'clay', stack: 2, cost: {}, blurb: 'Holds clay' },
+  kiln: { name: 'Kiln', produces: 'brick', stack: 2, cost: { clay: 3 }, blurb: 'Holds brick' },
+  market: { name: 'Market', effect: 'market', cost: { clay: 2 }, blurb: '+2 coins, +1 per neighbour' },
+  monument: { name: 'Monument', effect: 'monument', cost: { brick: 3, coins: 2 }, blurb: '+2 crowns to each cluster it touches' },
 };
 
-// Which tile type stores which resource
-export const RES_TILE = { clay: 'clay', brick: 'kiln' };
+export const RES_TILE = { clay: 'clay', brick: 'kiln' };   // which tile type holds which resource
 export const ORDER = ['clay', 'kiln', 'market', 'monument'];
 
 export function newGame(n) {
   const players = [];
-  for (let p = 0; p < n; p++) players.push({ coins: CONFIG.startCoins, vp: 0 });
+  for (let p = 0; p < n; p++) players.push({ coins: CONFIG.startCoins });
   return {
     n, players,
     cells: Array(CONFIG.size * CONFIG.size).fill(null),
-    turn: 0, round: 1, lastRound: false, over: false,
+    turn: 0, round: 1, over: false,
     log: ['Game started. Player 1 goes first.'],
   };
 }
@@ -57,7 +44,7 @@ export function neighbours(i) {
   return out;
 }
 
-// All tiles orthogonally connected to i with the same type (flipped tiles included)
+// All tiles orthogonally connected to i with the same type (crowned tiles included)
 export function clusterOf(st, i) {
   const c = st.cells[i];
   if (!c) return [];
@@ -72,44 +59,30 @@ export function clusterOf(st, i) {
   return [...seen];
 }
 
-// Stack value used by "copy the lowest stack": flipped tiles count as their printed stack
-const stackValue = c => (c.flipped ? TYPES[c.type].stack : c.cubes);
+export const cubesIn = (st, cells) => cells.reduce((s, j) => s + (st.cells[j].cubes || 0), 0);
 
-export const cubesIn = (st, cluster) => cluster.reduce((s, j) => s + (st.cells[j].cubes || 0), 0);
-
-// Distinct clusters of the tile type that stores `res`, each with how many cubes it holds
-export function clustersFor(st, res) {
-  const t = RES_TILE[res], seen = new Set(), out = [];
-  st.cells.forEach((c, i) => {
-    if (!c || c.type !== t || seen.has(i)) return;
-    const cl = clusterOf(st, i);
-    cl.forEach(j => seen.add(j));
-    out.push({ cells: cl, cubes: cubesIn(st, cl) });
-  });
-  return out;
+// Clusters holding `res` that touch empty cell i, merged into one list of tiles
+export function touchingSupply(st, i, res) {
+  const t = RES_TILE[res], set = new Set();
+  for (const k of neighbours(i)) {
+    const d = st.cells[k];
+    if (d && d.type === t) clusterOf(st, k).forEach(j => set.add(j));
+  }
+  const cells = [...set];
+  return { cells, cubes: cubesIn(st, cells) };
 }
 
 const cubeCosts = type => Object.entries(TYPES[type].cost).filter(([k]) => k !== 'coins');
 
-// Can the current player buy this tile type at all (ignoring where it goes)?
-export function affordability(st, type) {
-  const T = TYPES[type], p = st.players[st.turn];
-  const coins = T.cost.coins || 0;
-  if (p.coins < coins) return { ok: false, reason: `Needs ${coins} coins` };
-  for (const [res, amt] of cubeCosts(type)) {
-    if (!clustersFor(st, res).some(c => c.cubes >= amt))
-      return { ok: false, reason: `Needs ${amt} ${res} in one cluster` };
-  }
-  if (!st.cells.includes(null)) return { ok: false, reason: 'Board is full' };
-  return { ok: true };
-}
-
 // What happens if the current player puts `type` on cell i
 export function preview(st, type, i) {
   const T = TYPES[type], p = st.players[st.turn];
+  if (st.over) return { ok: false, reason: 'The game is over' };
   if (st.cells[i]) return { ok: false, reason: 'That space is taken' };
-  const a = affordability(st, type);
-  if (!a.ok) return a;
+  for (const [res, amt] of cubeCosts(type)) {
+    if (touchingSupply(st, i, res).cubes < amt)
+      return { ok: false, reason: `Must touch ${res === 'clay' ? 'clay pits' : 'kilns'} holding ${amt} ${res}` };
+  }
   let coinCost = T.cost.coins || 0, founding = false, cubes = 0, joined = [];
   if (T.produces) {
     const set = new Set();
@@ -120,45 +93,49 @@ export function preview(st, type, i) {
     joined = [...set];
     founding = joined.length === 0;
     if (founding) { coinCost += CONFIG.foundingFee; cubes = T.stack; }
-    else cubes = Math.min(...joined.map(j => stackValue(st.cells[j])));
-    if (CONFIG.clusterCap && joined.length + 1 > CONFIG.clusterCap)
-      return { ok: false, reason: `Clusters are capped at ${CONFIG.clusterCap}` };
+    else cubes = Math.min(...joined.map(j => st.cells[j].crown ? 0 : st.cells[j].cubes));
   }
-  if (p.coins < coinCost)
-    return { ok: false, reason: `Starting a cluster costs ${coinCost} coin${coinCost > 1 ? 's' : ''}` };
+  if (p.coins < coinCost) return { ok: false, reason: `Needs ${coinCost} coin${coinCost > 1 ? 's' : ''}` };
   const nb = neighbours(i).filter(k => st.cells[k]);
   return { ok: true, founding, cubes, joined, coinCost, neighbours: nb, cubeCosts: cubeCosts(type) };
 }
 
-// Pick cubes automatically: smallest cluster that can pay, own tiles first, then emptiest tiles
-export function autoPay(st, res, amt) {
-  const options = clustersFor(st, res).filter(c => c.cubes >= amt).sort((a, b) => a.cubes - b.cubes);
-  if (!options.length) return null;
+// Can the current player place this type anywhere? (for enabling buttons)
+export function anywhere(st, type) {
+  let reason = 'No legal space';
+  for (let i = 0; i < st.cells.length; i++) {
+    if (st.cells[i]) continue;
+    const pv = preview(st, type, i);
+    if (pv.ok) return { ok: true };
+    reason = pv.reason;
+  }
+  return { ok: false, reason };
+}
+
+// Pick cubes automatically from the supply touching cell i: own tiles first, then emptiest
+export function autoPay(st, i, res, amt) {
+  const { cells, cubes } = touchingSupply(st, i, res);
+  if (cubes < amt) return null;
   const me = st.turn;
-  const tiles = options[0].cells.filter(j => st.cells[j].cubes > 0).sort((a, b) => {
+  const tiles = cells.filter(j => st.cells[j].cubes > 0).sort((a, b) => {
     const A = st.cells[a], B = st.cells[b];
     return (A.owner === me ? 0 : 1) - (B.owner === me ? 0 : 1) || A.cubes - B.cubes;
   });
   const pay = [];
-  for (const j of tiles) {
-    for (let k = 0; k < st.cells[j].cubes && pay.length < amt; k++) pay.push(j);
-    if (pay.length === amt) break;
-  }
+  for (const j of tiles) for (let k = 0; k < st.cells[j].cubes && pay.length < amt; k++) pay.push(j);
   return pay;
 }
 
-// payment: { clay: [cellIdx, cellIdx, ...], brick: [...] } one entry per cube taken
-export function validPayment(st, type, payment) {
+// payment: { clay: [cellIdx, ...], brick: [...] } one entry per cube taken
+export function validPayment(st, type, i, payment) {
   for (const [res, amt] of cubeCosts(type)) {
     const list = payment[res] || [];
     if (list.length !== amt) return false;
-    const t = RES_TILE[res], cl = new Set(clusterOf(st, list[0]));
-    const count = {};
+    const ok = new Set(touchingSupply(st, i, res).cells), count = {};
     for (const j of list) {
-      const c = st.cells[j];
-      if (!c || c.type !== t || !cl.has(j)) return false;
+      if (!ok.has(j)) return false;
       count[j] = (count[j] || 0) + 1;
-      if (count[j] > c.cubes) return false;
+      if (count[j] > st.cells[j].cubes) return false;
     }
   }
   return true;
@@ -168,11 +145,11 @@ export function validPayment(st, type, payment) {
 export function place(st, type, i, payment = {}) {
   const pv = preview(st, type, i);
   if (!pv.ok) throw new Error(pv.reason);
-  if (!validPayment(st, type, payment)) throw new Error('Invalid payment');
+  if (!validPayment(st, type, i, payment)) throw new Error('Invalid payment');
   const T = TYPES[type], me = st.turn, P = st.players, ev = [];
   const name = p => `Player ${p + 1}`;
 
-  // 1. take cubes, flip emptied tiles
+  // 1. take cubes; a drained tile flips to its crown side
   for (const [res] of pv.cubeCosts) {
     const per = {};
     for (const j of payment[res]) per[j] = (per[j] || 0) + 1;
@@ -180,51 +157,30 @@ export function place(st, type, i, payment = {}) {
       const c = st.cells[j];
       c.cubes -= n;
       ev.push({ kind: 'take', i: +j, n, res });
-      if (c.cubes === 0) {
-        c.flipped = true;
-        const vp = TYPES[c.type].flipVP;
-        P[c.owner].vp += vp;
-        ev.push({ kind: 'flip', i: +j, owner: c.owner, vp });
-        if (c.owner !== me) st.log.unshift(`${name(c.owner)}\u2019s ${TYPES[c.type].name.toLowerCase()} emptied: +${vp} point${vp > 1 ? 's' : ''}`);
-      }
+      if (c.cubes === 0) { c.crown = true; ev.push({ kind: 'crown', i: +j, owner: c.owner }); }
     }
   }
   // 2. coins
   if (pv.coinCost) { P[me].coins -= pv.coinCost; ev.push({ kind: 'coins', p: me, n: -pv.coinCost, i }); }
 
-  // 3. place tile
-  st.cells[i] = { type, owner: me, cubes: 0, flipped: false };
+  // 3. place tile (a tile placed with 0 cubes stays face up: crowns only come from use)
+  st.cells[i] = { type, owner: me, cubes: 0, crown: false };
   ev.push({ kind: 'place', i });
 
   // 4. production or effect
   if (T.produces) {
     st.cells[i].cubes = pv.cubes;
     if (pv.cubes > 0) ev.push({ kind: 'cubes', i, n: pv.cubes, res: T.produces });
-    if (pv.cubes === 0) {             // copied an empty stack: it is spent on arrival
-      st.cells[i].flipped = true;
-      P[me].vp += T.flipVP;
-      ev.push({ kind: 'flip', i, owner: me, vp: T.flipVP });
-    }
     st.log.unshift(pv.founding
       ? `${name(me)} started a ${T.produces} cluster: ${pv.cubes} ${T.produces}`
-      : `${name(me)} joined a ${T.produces} cluster: ${pv.cubes} ${T.produces}`);
+      : `${name(me)} joined a ${T.produces} cluster: ${pv.cubes ? pv.cubes + ' ' + T.produces : 'no cubes, for the crowns'}`);
   } else if (T.effect === 'market') {
     const gain = 2 + pv.neighbours.length;
     P[me].coins += gain;
     ev.push({ kind: 'coins', p: me, n: gain, i });
-    for (const k of pv.neighbours) {
-      const o = st.cells[k].owner;
-      if (o !== me) { P[o].coins += 1; ev.push({ kind: 'coins', p: o, n: 1, i: k }); }
-    }
     st.log.unshift(`${name(me)} built a market: +${gain} coins`);
-  } else if (T.effect === 'monument') {
-    P[me].vp += T.vp;
-    ev.push({ kind: 'vp', p: me, n: T.vp, i });
-    for (const k of pv.neighbours) {
-      const o = st.cells[k].owner;
-      if (o !== me) { P[o].vp += 1; ev.push({ kind: 'vp', p: o, n: 1, i: k }); }
-    }
-    st.log.unshift(`${name(me)} raised a monument: +${T.vp} points`);
+  } else {
+    st.log.unshift(`${name(me)} raised a monument: +${CONFIG.monumentCrowns} crowns next to it`);
   }
   endTurn(st, ev);
   return ev;
@@ -240,20 +196,41 @@ export function work(st) {
 }
 
 function endTurn(st, ev) {
-  if (!st.lastRound && st.players.some(p => p.vp >= CONFIG.vpTarget)) {
-    st.lastRound = true;
-    st.log.unshift(`Someone reached ${CONFIG.vpTarget} points: this is the last round`);
-  }
   if (!st.cells.includes(null)) { st.over = true; ev.push({ kind: 'over' }); return; }
   st.turn = (st.turn + 1) % st.n;
   if (st.turn === 0) {
-    if (st.lastRound) { st.over = true; ev.push({ kind: 'over' }); return; }
+    if (st.round >= CONFIG.rounds) { st.over = true; ev.push({ kind: 'over' }); return; }
     st.round++;
   }
   ev.push({ kind: 'next', p: st.turn });
 }
 
+// Every producer cluster with its crowns: drained tiles + monuments touching it
+export function clusters(st) {
+  const seen = new Set(), out = [];
+  st.cells.forEach((c, i) => {
+    if (!c || !TYPES[c.type].produces || seen.has(i)) return;
+    const cells = clusterOf(st, i);
+    cells.forEach(j => seen.add(j));
+    const mons = new Set();
+    for (const j of cells) for (const k of neighbours(j)) if (st.cells[k]?.type === 'monument') mons.add(k);
+    const crowns = cells.filter(j => st.cells[j].crown).length + mons.size * CONFIG.monumentCrowns;
+    const owned = Array(st.n).fill(0);
+    cells.forEach(j => owned[st.cells[j].owner]++);
+    out.push({ type: c.type, cells, crowns, owned });
+  });
+  return out;
+}
+
+// Kingdomino-style: each cluster scores (your tiles in it) x (crowns in it) for every player
+export function score(st) {
+  const total = Array(st.n).fill(0);
+  for (const cl of clusters(st)) cl.owned.forEach((t, p) => { total[p] += t * cl.crowns; });
+  return total;
+}
+
 export function ranking(st) {
-  return st.players.map((p, i) => ({ i, ...p }))
-    .sort((a, b) => b.vp - a.vp || b.coins - a.coins);
+  const s = score(st);
+  return st.players.map((p, i) => ({ i, coins: p.coins, score: s[i] }))
+    .sort((a, b) => b.score - a.score || b.coins - a.coins);
 }
