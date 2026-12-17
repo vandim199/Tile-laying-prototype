@@ -58,18 +58,32 @@ function shade(hex, f) {
   const c = new THREE.Color(hex);
   return '#' + (f < 0 ? c.multiplyScalar(1 + f) : c.lerp(new THREE.Color('#fff'), f)).getHexString();
 }
-function faceTex(type, owner, back) {
+// what a drained tile shows: its crown count, or '?' while hidden
+const backOf = c => (st.reveal === 'hidden' && !st.revealed ? '?' : (c.value ?? 1));
+function faceTex(type, owner, back = null) {
   const key = `${type}-${owner}-${back}`;
   if (texCache[key]) return texCache[key];
   const cv = document.createElement('canvas'); cv.width = cv.height = 256;
   const g = cv.getContext('2d'), T = L.TYPES[type];
-  g.fillStyle = back ? shade(TCOL[type], -0.45) : TCOL[type];
+  const isBack = back !== null && back !== false;
+  g.fillStyle = isBack ? shade(TCOL[type], -0.45) : TCOL[type];
   g.fillRect(0, 0, 256, 256);
   g.lineWidth = 22; g.strokeStyle = PCOL[owner]; g.strokeRect(11, 11, 234, 234);
   g.textAlign = 'center'; g.fillStyle = '#fff';
-  if (back) {
-    crown(g, 128, 112, 1.5);
-    g.font = '500 22px Rubik, sans-serif'; g.fillStyle = 'rgba(255,255,255,.85)'; g.fillText('crown', 128, 226);
+  if (isBack) {
+    g.font = '500 22px Rubik, sans-serif'; g.fillStyle = 'rgba(255,255,255,.85)';
+    if (back === '?') {
+      g.globalAlpha = 0.35; crown(g, 128, 100, 1.4); g.globalAlpha = 1;
+      g.font = 'bold 96px Rubik, sans-serif'; g.fillStyle = '#fff'; g.fillText('?', 128, 140);
+      g.font = '500 22px Rubik, sans-serif'; g.fillStyle = 'rgba(255,255,255,.85)'; g.fillText('hidden', 128, 226);
+    } else if (back === 0) {
+      g.globalAlpha = 0.25; crown(g, 128, 108, 1.4); g.globalAlpha = 1;
+      g.fillText('no crown', 128, 226);
+    } else if (back === 1) {
+      crown(g, 128, 112, 1.5); g.fillText('1 crown', 128, 226);
+    } else {
+      crown(g, 82, 112, 1.05); crown(g, 174, 112, 1.05); g.fillText(back + ' crowns', 128, 226);
+    }
   } else {
     icon(g, type);
     g.font = '500 26px Rubik, sans-serif'; g.fillStyle = type === 'monument' || type === 'market' ? '#2a1d12' : '#fff';
@@ -132,7 +146,7 @@ const SLOTS = [[-0.19, 0.06], [0.19, -0.06], [0, 0.24], [0, -0.24]];
 function makeTile(i) {
   const c = st.cells[i];
   const side = new THREE.MeshStandardMaterial({ color: PCOL[c.owner], roughness: 0.6 });
-  const top = new THREE.MeshStandardMaterial({ map: faceTex(c.type, c.owner, c.crown), roughness: 0.7 });
+  const top = new THREE.MeshStandardMaterial({ map: faceTex(c.type, c.owner, c.crown ? backOf(c) : null), roughness: 0.7 });
   const mesh = new THREE.Mesh(tileGeo, [side, side, top, side, side, side]);
   mesh.position.y = TILE_H / 2;
   mesh.castShadow = mesh.receiveShadow = true;
@@ -167,25 +181,26 @@ function rebuild() {
 let labels = [];
 const labelTex = {};
 function labelFor(n) {
+  n = String(n);
   if (labelTex[n]) return labelTex[n];
   const cv = document.createElement('canvas'); cv.width = 256; cv.height = 128;
   const g = cv.getContext('2d');
   g.fillStyle = 'rgba(28,22,18,.85)'; g.beginPath(); g.roundRect(8, 20, 240, 88, 44); g.fill();
   crown(g, 80, 66, 0.9);
-  g.fillStyle = '#fff'; g.font = 'bold 54px Rubik, sans-serif'; g.textAlign = 'center'; g.fillText('\u00d7' + n, 170, 84);
+  g.fillStyle = '#fff'; g.font = `bold ${n.length > 3 ? 40 : 54}px Rubik, sans-serif`; g.textAlign = 'center'; g.fillText('\u00d7' + n, 170, 82);
   const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
   return (labelTex[n] = t);
 }
 function refreshLabels() {
   labels.forEach(l => scene.remove(l)); labels = [];
   for (const cl of L.clusters(st)) {
-    if (!cl.crowns) continue;
+    if (!cl.known && !cl.hidden) continue;
     const c = new THREE.Vector3();
     cl.cells.forEach(j => c.add(cellPos(j)));
     c.divideScalar(cl.cells.length);
     // put the label over the tile nearest the centre
     const near = cl.cells.reduce((a, j) => cellPos(j).distanceTo(c) < cellPos(a).distanceTo(c) ? j : a, cl.cells[0]);
-    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelFor(cl.crowns), depthTest: false }));
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelFor(cl.hidden ? `${cl.known}+${cl.hidden}?` : cl.known), depthTest: false }));
     sp.position.copy(cellPos(near)).setY(0.95); sp.scale.set(0.9, 0.45, 1); sp.renderOrder = 10;
     scene.add(sp); labels.push(sp);
   }
@@ -238,11 +253,26 @@ async function flipTile(i) {
     t.group.position.y = Math.sin(k * Math.PI) * 0.6;
     if (k < 0.5) t.mesh.rotation.z = k * Math.PI;
     else {
-      if (!swapped) { swapped = true; t.top.map = faceTex(c.type, c.owner, true); t.top.needsUpdate = true; }
+      if (!swapped) { swapped = true; t.top.map = faceTex(c.type, c.owner, backOf(c)); t.top.needsUpdate = true; }
       t.mesh.rotation.z = -(1 - k) * Math.PI;
     }
   });
   t.mesh.rotation.z = 0; t.group.position.y = 0;
+}
+
+async function revealAll() {
+  const ids = Object.keys(tiles).filter(k => st.cells[k]?.crown);
+  for (const k of ids) {
+    const t = tiles[k], c = st.cells[k];
+    let swapped = false;
+    tween(0.35, p => {
+      t.group.position.y = Math.sin(p * Math.PI) * 0.4;
+      if (!swapped && p > 0.5) { swapped = true; t.top.map = faceTex(c.type, c.owner, backOf(c)); t.top.needsUpdate = true; }
+    }).then(() => { t.group.position.y = 0; float(+k, c.value ? '+' + c.value + ' crown' + (c.value > 1 ? 's' : '') : 'none', '#f4c542'); });
+    await wait(0.12);
+  }
+  await wait(0.8);
+  refreshLabels();
 }
 
 // floating "+2" labels
@@ -314,13 +344,19 @@ const costText = type => {
   return parts.length ? parts.join(' · ') : 'Free';
 };
 function renderHud() {
-  const sc = L.score(st);
+  const sc = L.score(st, true), cls = L.clusters(st);
+  const unsure = p => cls.some(c => c.hidden && c.owned[p]);
   $('players').innerHTML = st.players.map((p, i) =>
-    `<div class="chip${i === st.turn && !st.over ? ' on' : ''}" style="--pc:${PCOL[i]}" title="Player ${i + 1}: ${p.coins} coins, ${sc[i]} points if the game ended now"><i>${i + 1}</i><b></b>${p.coins}<s>\u2605</s>${sc[i]}</div>`).join('');
+    `<div class="chip${i === st.turn && !st.over ? ' on' : ''}" style="--pc:${PCOL[i]}" title="Player ${i + 1}: ${p.coins} coins, ${sc[i]} known points"><i>${i + 1}</i><b></b>${p.coins}<s>\u2605</s>${sc[i]}${unsure(i) ? '+?' : ''}</div>`).join('');
+  const peek = t => {
+    if (!L.TYPES[t].produces || st.over) return '';
+    const v = st.players[st.turn].next?.[t] ?? 1;
+    return `<small class="peek">Next one hides ${v ? v + ' crown' + (v > 1 ? 's' : '') : 'no crown'}</small>`;
+  };
   $('tray').innerHTML = L.ORDER.map(t => {
     const a = L.anywhere(st, t);
     return `<button class="card${selType === t ? ' sel' : ''}" data-t="${t}" style="--tc:${TCOL[t]}" ${a.ok && mode !== 'anim' ? '' : 'disabled'} title="${a.ok ? '' : a.reason}">
-      <span class="sw"></span><strong>${L.TYPES[t].name}</strong><em>${costText(t)}</em><small>${a.ok ? L.TYPES[t].blurb : a.reason}</small></button>`;
+      <span class="sw"></span><strong>${L.TYPES[t].name}</strong><em>${costText(t)}</em><small>${a.ok ? L.TYPES[t].blurb : a.reason}</small>${peek(t)}</button>`;
   }).join('') + `<button class="card work" id="workBtn" ${mode === 'anim' ? 'disabled' : ''}><strong>Work</strong><small>+${L.CONFIG.workCoins} coin</small></button><button class="card work" id="rulesBtn"><strong>Rules</strong><small>and tips</small></button>`;
   document.documentElement.style.setProperty('--tray', $('tray').offsetHeight + 'px');
 }
@@ -362,7 +398,7 @@ function setGhost(i) {
     ghost = new THREE.Mesh(tileGeo, mat);
     scene.add(ghost);
   }
-  ghost.material.map = faceTex(selType, st.turn, false); ghost.material.needsUpdate = true;
+  ghost.material.map = faceTex(selType, st.turn); ghost.material.needsUpdate = true;
   ghost.position.copy(cellPos(i));
 }
 function clearGhost() { if (ghost) { scene.remove(ghost); ghost = null; } }
@@ -370,6 +406,8 @@ function clearGhost() { if (ghost) { scene.remove(ghost); ghost = null; } }
 function describe(type, pv) {
   const T = L.TYPES[type], bits = [];
   if (T.produces) {
+    const v = st.players[st.turn].next?.[type] ?? 1;
+    bits.push(`Its crown side hides <strong>${v ? v + ' crown' + (v > 1 ? 's' : '') : 'no crown'}</strong> (only you peek).`);
     bits.push(pv.founding
       ? `Starts a new ${T.produces} cluster: <strong>pay ${pv.coinCost} coin</strong>, gets <strong>${pv.cubes} ${T.produces}</strong>.`
       : `Joins a cluster of ${pv.joined.length}: copies the ${st.copy === 'highest' ? 'highest' : 'lowest'} stack (crowns count as 0), gets <strong>${pv.cubes} ${T.produces}</strong>.${scoreDelta(type, pv)}`);
@@ -385,9 +423,9 @@ function describe(type, pv) {
 
 // score change for everyone if this tile were placed now (ignores payment flips)
 function scoreDelta(type, pv) {
-  const before = L.score(st), copy = JSON.parse(JSON.stringify(st));
+  const before = L.score(st, true), copy = JSON.parse(JSON.stringify(st));
   copy.cells[pvCellTmp] = { type, owner: st.turn, cubes: pv.cubes, crown: false };
-  const after = L.score(copy);
+  const after = L.score(copy, true);
   const parts = after.map((v, p) => v - before[p]).map((d, p) => d ? `P${p + 1} ${d > 0 ? '+' : ''}${d}` : '').filter(Boolean);
   return parts.length ? ` Score now: ${parts.join(', ')}.` : '';
 }
@@ -473,6 +511,7 @@ async function play(ev) {
     else if (e.kind === 'cubes') await dropCubes(e.i, e.n, e.res);
     else if (e.kind === 'coins') { float(e.i, `${e.n > 0 ? '+' : ''}${e.n} coin${Math.abs(e.n) > 1 ? 's' : ''}`, e.n > 0 ? '#f4c542' : '#ff9a8a'); await wait(0.25); }
     else if (e.kind === 'next') { mode = 'idle'; renderHud(); paintCells(); idleMsg(); await wait(0.15); banner(e.p); }
+    else if (e.kind === 'reveal') { say('Revealing every hidden crown\u2026'); await revealAll(); }
     else if (e.kind === 'over') { mode = 'idle'; refreshLabels(); renderHud(); showEnd(); }
     if (e.kind === 'crown' || e.kind === 'place') refreshLabels();
   }
@@ -537,13 +576,19 @@ $('count').addEventListener('click', e => {
   count = +b.dataset.n;
   [...$('count').children].forEach(x => x.classList.toggle('sel', x === b));
 });
-let copyMode = 'lowest';
+let copyMode = 'highest';
 $('copy').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   copyMode = b.dataset.c;
   [...$('copy').children].forEach(x => x.classList.toggle('sel', x === b));
 });
-$('startBtn').onclick = () => { $('setup').hidden = true; newGame(count, copyMode); };
+let revealMode = 'revealed';
+$('reveal').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  revealMode = b.dataset.r;
+  [...$('reveal').children].forEach(x => x.classList.toggle('sel', x === b));
+});
+$('startBtn').onclick = () => { $('setup').hidden = true; newGame(count, copyMode, revealMode); };
 $('rulesClose').onclick = () => { $('rules').hidden = true; };
 $('againBtn').onclick = () => { $('end').hidden = true; $('setup').hidden = false; mode = 'setup'; };
 function showEnd() {
@@ -561,16 +606,17 @@ $('rulesList').innerHTML = [
   ['Start a cluster', `pay ${C.foundingFee} coin. The tile gets ${T.clay.stack} cubes.`],
   ['Join a cluster', 'free. The tile copies the lowest stack in the cluster (or the highest, if you picked that in the menu). Crowns count as 0, so with lowest a crowned cluster gives no cubes, only scoring.'],
   ['Paying cubes', 'only from clusters the new tile touches, from anyone\u2019s tiles.'],
-  ['Drained tiles', 'flip to a crown. A tile placed with 0 cubes stays face up: crowns only come from use.'],
+  ['Crown sides', 'every clay pit and kiln hides 0, 1 or 2 crowns underneath. You peek at your next one before placing it (shown on the tile card).'],
+  ['Drained tiles', 'flip to their crown side. Depending on the menu setting, the count shows right away or stays hidden until the end. A tile placed with 0 cubes never flips: crowns only come from use.'],
   ['Market', `costs ${T.market.cost.clay} clay. +2 coins and +1 per neighbouring tile.`],
   ['Monument', `costs ${T.monument.cost.brick} brick and ${T.monument.cost.coins} coins. Adds ${C.monumentCrowns} crowns to every cluster it touches.`],
-  ['Scoring', 'at the end, every cluster scores each player: your tiles in it \u00d7 its crowns, like Kingdomino. The \u2605 in the top bar is the score if the game ended now.'],
+  ['Scoring', 'at the end, every cluster scores each player: your tiles in it \u00d7 its crowns, like Kingdomino. The \u2605 in the top bar counts crowns everyone can see; +? means hidden crowns still to come.'],
   ['Walls', 'any tile blocks a space. Box a cluster in and nobody else can join it.'],
   ['End', `after ${C.rounds} rounds, or when the board is full.`],
 ].map(([a, b]) => `<li><strong>${a}:</strong> ${b}</li>`).join('');
 
-function newGame(n, copy) {
-  st = L.newGame(n, copy);
+function newGame(n, copy, reveal) {
+  st = L.newGame(n, copy, reveal);
   selType = null; pvCell = null; pay = null; clearGhost();
   rebuild(); mode = 'idle'; renderHud(); paintCells(); idleMsg(); banner(0); save();
 }

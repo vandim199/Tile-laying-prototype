@@ -8,6 +8,7 @@ export const CONFIG = {
   foundingFee: 1,   // coins to START a new cluster of a producer tile (joining is free)
   workCoins: 1,     // the always-available fallback action
   monumentCrowns: 2,// crowns a monument adds to every cluster it touches
+  crownOdds: [1, 1, 1], // relative chance a producer tile hides 0, 1 or 2 crowns
 };
 
 // Producer tiles hold cubes. A drained tile flips to its crown side.
@@ -22,12 +23,21 @@ export const TYPES = {
 export const RES_TILE = { clay: 'clay', brick: 'kiln' };   // which tile type holds which resource
 export const ORDER = ['clay', 'kiln', 'market', 'monument'];
 
+export function rollCrowns(rand = Math.random) {
+  const w = CONFIG.crownOdds, total = w.reduce((a, b) => a + b, 0);
+  let r = rand() * total;
+  for (let k = 0; k < w.length; k++) if ((r -= w[k]) < 0) return k;
+  return w.length - 1;
+}
+const nextTiles = () => ({ clay: rollCrowns(), kiln: rollCrowns() });
+
 // copy: 'lowest' or 'highest', the stack a joining tile copies
-export function newGame(n, copy = 'lowest') {
+// reveal: 'revealed' (crown count shows when a tile is drained) or 'hidden' (until the end)
+export function newGame(n, copy = 'lowest', reveal = 'revealed') {
   const players = [];
-  for (let p = 0; p < n; p++) players.push({ coins: CONFIG.startCoins });
+  for (let p = 0; p < n; p++) players.push({ coins: CONFIG.startCoins, next: nextTiles() });
   return {
-    n, players, copy,
+    n, players, copy, reveal,
     cells: Array(CONFIG.size * CONFIG.size).fill(null),
     turn: 0, round: 1, over: false,
     log: ['Game started. Player 1 goes first.'],
@@ -165,7 +175,13 @@ export function place(st, type, i, payment = {}) {
   if (pv.coinCost) { P[me].coins -= pv.coinCost; ev.push({ kind: 'coins', p: me, n: -pv.coinCost, i }); }
 
   // 3. place tile (a tile placed with 0 cubes stays face up: crowns only come from use)
-  st.cells[i] = { type, owner: me, cubes: 0, crown: false };
+  const tile = { type, owner: me, cubes: 0, crown: false };
+  if (T.produces) {                     // the crown side the owner peeked at
+    P[me].next ||= nextTiles();
+    tile.value = P[me].next[type];
+    P[me].next[type] = rollCrowns();
+  }
+  st.cells[i] = tile;
   ev.push({ kind: 'place', i });
 
   // 4. production or effect
@@ -196,17 +212,26 @@ export function work(st) {
   return ev;
 }
 
+function finish(st, ev) {
+  st.over = true;
+  if (st.reveal === 'hidden') { st.revealed = true; ev.push({ kind: 'reveal' }); }
+  ev.push({ kind: 'over' });
+}
+
 function endTurn(st, ev) {
-  if (!st.cells.includes(null)) { st.over = true; ev.push({ kind: 'over' }); return; }
+  if (!st.cells.includes(null)) return finish(st, ev);
   st.turn = (st.turn + 1) % st.n;
   if (st.turn === 0) {
-    if (st.round >= CONFIG.rounds) { st.over = true; ev.push({ kind: 'over' }); return; }
+    if (st.round >= CONFIG.rounds) return finish(st, ev);
     st.round++;
   }
   ev.push({ kind: 'next', p: st.turn });
 }
 
-// Every producer cluster with its crowns: drained tiles + monuments touching it
+const crownValue = c => (c.value ?? 1);
+
+// Every producer cluster with its crowns: drained tiles + monuments touching it.
+// known = crowns everyone can see; hidden = drained tiles whose count is still face down
 export function clusters(st) {
   const seen = new Set(), out = [];
   st.cells.forEach((c, i) => {
@@ -215,18 +240,25 @@ export function clusters(st) {
     cells.forEach(j => seen.add(j));
     const mons = new Set();
     for (const j of cells) for (const k of neighbours(j)) if (st.cells[k]?.type === 'monument') mons.add(k);
-    const crowns = cells.filter(j => st.cells[j].crown).length + mons.size * CONFIG.monumentCrowns;
+    const drained = cells.filter(j => st.cells[j].crown);
+    const fromTiles = drained.reduce((s, j) => s + crownValue(st.cells[j]), 0);
+    const monCrowns = mons.size * CONFIG.monumentCrowns;
+    const hiddenMode = st.reveal === 'hidden' && !st.revealed;
+    const crowns = fromTiles + monCrowns;
+    const known = hiddenMode ? monCrowns : crowns;
+    const hidden = hiddenMode ? drained.length : 0;
     const owned = Array(st.n).fill(0);
     cells.forEach(j => owned[st.cells[j].owner]++);
-    out.push({ type: c.type, cells, crowns, owned });
+    out.push({ type: c.type, cells, crowns, known, hidden, owned });
   });
   return out;
 }
 
 // Kingdomino-style: each cluster scores (your tiles in it) x (crowns in it) for every player
-export function score(st) {
+// knownOnly: count only crowns that are face up for everyone
+export function score(st, knownOnly = false) {
   const total = Array(st.n).fill(0);
-  for (const cl of clusters(st)) cl.owned.forEach((t, p) => { total[p] += t * cl.crowns; });
+  for (const cl of clusters(st)) cl.owned.forEach((t, p) => { total[p] += t * (knownOnly ? cl.known : cl.crowns); });
   return total;
 }
 
