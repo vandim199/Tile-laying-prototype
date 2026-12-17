@@ -17,7 +17,7 @@ Then open http://localhost:8000. If GitHub Pages is on for this repo, the same f
 - **One action a turn:** place one tile, or **Work** for +1 coin. Work is always available, so you can never get stuck.
 - **Clusters:** tiles of the same type that touch edge to edge, whoever owns them.
 - **Start a cluster:** pay 1 coin. The tile gets 2 cubes.
-- **Join a cluster:** free. The tile copies the **lowest stack** in the cluster, and **crowns count as 0**. A crowned cluster gives no cubes, but joining it still adds your tile to its scoring.
+- **Join a cluster:** free. The tile copies the **lowest stack** in the cluster, and **crowns count as 0**. A crowned cluster gives no cubes, but joining it still adds your tile to its scoring. The start menu has a toggle to copy the **highest** stack instead.
 - **Buy from what you touch:** a tile's cube cost can only be paid from clusters that the new tile touches, using anyone's tiles there.
 - **Drained tiles flip to a crown.** A tile placed with 0 cubes stays face up, because crowns only come from use.
 - **Walls:** any tile blocks a space. Box a cluster in and nobody else can join it.

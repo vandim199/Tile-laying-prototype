@@ -22,11 +22,12 @@ export const TYPES = {
 export const RES_TILE = { clay: 'clay', brick: 'kiln' };   // which tile type holds which resource
 export const ORDER = ['clay', 'kiln', 'market', 'monument'];
 
-export function newGame(n) {
+// copy: 'lowest' or 'highest', the stack a joining tile copies
+export function newGame(n, copy = 'lowest') {
   const players = [];
   for (let p = 0; p < n; p++) players.push({ coins: CONFIG.startCoins });
   return {
-    n, players,
+    n, players, copy,
     cells: Array(CONFIG.size * CONFIG.size).fill(null),
     turn: 0, round: 1, over: false,
     log: ['Game started. Player 1 goes first.'],
@@ -93,7 +94,7 @@ export function preview(st, type, i) {
     joined = [...set];
     founding = joined.length === 0;
     if (founding) { coinCost += CONFIG.foundingFee; cubes = T.stack; }
-    else cubes = Math.min(...joined.map(j => st.cells[j].crown ? 0 : st.cells[j].cubes));
+    else cubes = (st.copy === 'highest' ? Math.max : Math.min)(...joined.map(j => st.cells[j].crown ? 0 : st.cells[j].cubes));
   }
   if (p.coins < coinCost) return { ok: false, reason: `Needs ${coinCost} coin${coinCost > 1 ? 's' : ''}` };
   const nb = neighbours(i).filter(k => st.cells[k]);

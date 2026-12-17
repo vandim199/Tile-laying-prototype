@@ -372,7 +372,7 @@ function describe(type, pv) {
   if (T.produces) {
     bits.push(pv.founding
       ? `Starts a new ${T.produces} cluster: <strong>pay ${pv.coinCost} coin</strong>, gets <strong>${pv.cubes} ${T.produces}</strong>.`
-      : `Joins a cluster of ${pv.joined.length}: copies the lowest stack (crowns count as 0), gets <strong>${pv.cubes} ${T.produces}</strong>.${scoreDelta(type, pv)}`);
+      : `Joins a cluster of ${pv.joined.length}: copies the ${st.copy === 'highest' ? 'highest' : 'lowest'} stack (crowns count as 0), gets <strong>${pv.cubes} ${T.produces}</strong>.${scoreDelta(type, pv)}`);
   } else if (T.effect === 'market') {
     bits.push(`You get <strong>+${2 + pv.neighbours.length} coins</strong>.`);
   } else {
@@ -537,7 +537,13 @@ $('count').addEventListener('click', e => {
   count = +b.dataset.n;
   [...$('count').children].forEach(x => x.classList.toggle('sel', x === b));
 });
-$('startBtn').onclick = () => { $('setup').hidden = true; newGame(count); };
+let copyMode = 'lowest';
+$('copy').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  copyMode = b.dataset.c;
+  [...$('copy').children].forEach(x => x.classList.toggle('sel', x === b));
+});
+$('startBtn').onclick = () => { $('setup').hidden = true; newGame(count, copyMode); };
 $('rulesClose').onclick = () => { $('rules').hidden = true; };
 $('againBtn').onclick = () => { $('end').hidden = true; $('setup').hidden = false; mode = 'setup'; };
 function showEnd() {
@@ -553,7 +559,7 @@ $('rulesList').innerHTML = [
   ['One action a turn', `place one tile, or Work for +${C.workCoins} coin. Work is always available, so you can never get stuck.`],
   ['Clusters', 'same-type tiles touching edge to edge, whoever owns them.' + (C.clusterCap ? ` At most ${C.clusterCap} tiles each.` : '')],
   ['Start a cluster', `pay ${C.foundingFee} coin. The tile gets ${T.clay.stack} cubes.`],
-  ['Join a cluster', 'free. The tile copies the lowest stack in the cluster, and crowns count as 0. So a crowned cluster gives no cubes, only scoring.'],
+  ['Join a cluster', 'free. The tile copies the lowest stack in the cluster (or the highest, if you picked that in the menu). Crowns count as 0, so with lowest a crowned cluster gives no cubes, only scoring.'],
   ['Paying cubes', 'only from clusters the new tile touches, from anyone\u2019s tiles.'],
   ['Drained tiles', 'flip to a crown. A tile placed with 0 cubes stays face up: crowns only come from use.'],
   ['Market', `costs ${T.market.cost.clay} clay. +2 coins and +1 per neighbouring tile.`],
@@ -563,8 +569,8 @@ $('rulesList').innerHTML = [
   ['End', `after ${C.rounds} rounds, or when the board is full.`],
 ].map(([a, b]) => `<li><strong>${a}:</strong> ${b}</li>`).join('');
 
-function newGame(n) {
-  st = L.newGame(n);
+function newGame(n, copy) {
+  st = L.newGame(n, copy);
   selType = null; pvCell = null; pay = null; clearGhost();
   rebuild(); mode = 'idle'; renderHud(); paintCells(); idleMsg(); banner(0); save();
 }
